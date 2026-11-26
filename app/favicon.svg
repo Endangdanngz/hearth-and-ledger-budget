@@ -1,4 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="12" fill="#14503f"/>
-  <text x="32" y="42" font-family="Georgia, serif" font-size="26" font-weight="bold" fill="#e0a458" text-anchor="middle">H&amp;L</text>
+  <rect x="2" y="2" width="60" height="60" rx="12" fill="#123524"/>
+  <path d="M32 10c4 7 10 11 10 19a10 10 0 1 1-20 0c0-8 6-12 10-19z" fill="#e9a13b"/>
+  <path d="M32 24c2 3.4 4.6 5.4 4.6 9.2a4.6 4.6 0 1 1-9.2 0C27.4 29.4 30 27.4 32 24z" fill="#faf6ee"/>
+  <rect x="16" y="46" width="32" height="3.4" rx="1.7" fill="#faf6ee"/>
+  <rect x="16" y="52" width="22" height="3.4" rx="1.7" fill="#7cae5c"/>
 </svg>

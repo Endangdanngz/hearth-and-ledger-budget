@@ -1,68 +1,36 @@
-// main.js — the router and the event wiring. Hash routes keep every page
-// reachable by a link and working from plain static files, no server logic.
+// Hearth & Ledger — main.js
+// The router and nothing more: the address bar's hash names a view, the view
+// draws itself into <main>, and the nav link for it is lit. Routes are
+// #/planner, #/categories, #/goals, #/bills and #/guide; anything else —
+// including the bare page — opens the Planner, the site's front door.
+'use strict';
 
-import { state } from './planner.js';
-import { viewPlanner, viewCategories, viewGoals, viewBills, viewGuide, refreshPlanner, refreshGoals, refreshBills } from './views.js';
-
-const ROUTES = {
-  '/': { view: viewPlanner, nav: 'planner' },
-  '/categories': { view: viewCategories, nav: 'categories' },
-  '/goals': { view: viewGoals, nav: 'goals' },
-  '/bills': { view: viewBills, nav: 'bills' },
-  '/guide': { view: viewGuide, nav: 'guide' },
+var HL_ROUTES = {
+  planner: hlViewPlanner,
+  categories: hlViewCategories,
+  goals: hlViewGoals,
+  bills: hlViewBills,
+  guide: hlViewGuide
 };
 
-function route() {
-  const path = location.hash.replace(/^#/, '') || '/';
-  return ROUTES[path] || ROUTES['/'];
+function hlRouteName() {
+  var hash = window.location.hash.replace(/^#\/?/, '').split('/')[0];
+  return Object.prototype.hasOwnProperty.call(HL_ROUTES, hash) ? hash : 'planner';
 }
 
-function render() {
-  const r = route();
-  document.getElementById('app').innerHTML = r.view();
-  document.querySelectorAll('[data-nav]').forEach((a) => {
-    a.classList.toggle('active', a.getAttribute('data-nav') === r.nav);
-  });
-  window.scrollTo(0, 0);
+function hlRender() {
+  var name = hlRouteName();
+  var main = document.getElementById('app');
+  HL_ROUTES[name](main);
+  var links = document.querySelectorAll('.site-nav a');
+  for (var i = 0; i < links.length; i++) {
+    var on = links[i].getAttribute('data-route') === name;
+    links[i].classList.toggle('active', on);
+    if (on) links[i].setAttribute('aria-current', 'page');
+    else links[i].removeAttribute('aria-current');
+  }
+  document.title = 'Hearth & Ledger — ' + name.charAt(0).toUpperCase() + name.slice(1);
 }
 
-// One delegated listener handles every control on every page.
-document.addEventListener('input', (ev) => {
-  const t = ev.target;
-  if (t.id === 'income') {
-    state.income = Math.max(0, Number(t.value) || 0);
-    refreshPlanner();
-    return;
-  }
-  if (t.dataset && t.dataset.cat) {
-    const v = Math.max(0, Number(t.value) || 0);
-    state.amounts[t.dataset.cat] = v;
-    // Keep the row's slider and number box in step without a re-render.
-    document.querySelectorAll(`[data-cat="${t.dataset.cat}"]`).forEach((el) => {
-      if (el !== t) el.value = v;
-    });
-    refreshPlanner();
-    return;
-  }
-  if (t.id === 'goal-name') { state.goal.name = t.value; return; }
-  if (t.id === 'goal-target') { state.goal.target = Math.max(0, Number(t.value) || 0); refreshGoals(); return; }
-  if (t.id === 'goal-months') { state.goal.months = Math.max(1, Number(t.value) || 1); refreshGoals(); return; }
-  if (t.id === 'cushion-months') { state.cushionMonths = Number(t.value); refreshGoals(); return; }
-  if (t.id === 'cushion-horizon') { state.cushionHorizon = Number(t.value); refreshGoals(); return; }
-});
-
-document.addEventListener('change', (ev) => {
-  const t = ev.target;
-  if (t.dataset && t.dataset.bill !== undefined) {
-    const i = Number(t.dataset.bill);
-    if (t.checked) state.billsOn.add(i); else state.billsOn.delete(i);
-    refreshBills();
-  }
-  if (t.id === 'cushion-months' || t.id === 'cushion-horizon') {
-    state[t.id === 'cushion-months' ? 'cushionMonths' : 'cushionHorizon'] = Number(t.value);
-    refreshGoals();
-  }
-});
-
-window.addEventListener('hashchange', render);
-render();
+window.addEventListener('hashchange', hlRender);
+hlRender();

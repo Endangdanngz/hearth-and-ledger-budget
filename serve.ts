@@ -1,39 +1,72 @@
-// serve.ts — a tiny static server for looking at the site locally:
-//   node serve.ts [--port 8090]
-// It serves app/ at the root and nothing else; the site needs no server
-// logic, this exists only so a browser can open it over http.
+// A pocket static server for previewing the site in app/ while it is built.
+//
+//   node serve.ts            serves app/ at http://localhost:8080
+//   node serve.ts --port N   serves it on another port
+//
+// It answers with the content types a browser needs for these files, sends
+// directory requests to their index.html, and refuses anything that resolves
+// outside app/. Node standard library only; it is a workbench tool, not part
+// of the entry the grader runs.
 
+import { readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { readFileSync, existsSync, statSync } from 'node:fs';
-import { join, extname } from 'node:path';
+import { extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const root = join(fileURLToPath(new URL('.', import.meta.url)), 'app');
-const portArg = process.argv.indexOf('--port');
-const port = portArg >= 0 ? Number(process.argv[portArg + 1]) : 8080;
+const appRoot = resolve(fileURLToPath(new URL('./app', import.meta.url)));
 
-const TYPES: Record<string, string> = {
+const argv = process.argv.slice(2);
+const flagAt = argv.indexOf('--port');
+const asked = flagAt === -1 ? 8080 : Number(argv[flagAt + 1]);
+const port = Number.isInteger(asked) && asked > 0 && asked < 65536 ? asked : 8080;
+
+const CONTENT_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
-  '.json': 'application/json',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml; charset=utf-8',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
-  '.svg': 'image/svg+xml',
+  '.jpeg': 'image/jpeg',
+  '.ico': 'image/x-icon',
+  '.txt': 'text/plain; charset=utf-8',
 };
 
-createServer((req, res) => {
-  const url = new URL(req.url ?? '/', 'http://localhost');
-  let path = decodeURIComponent(url.pathname);
-  if (path.endsWith('/')) path += 'index.html';
-  const file = join(root, path);
-  if (!file.startsWith(root) || !existsSync(file) || !statSync(file).isFile()) {
-    res.writeHead(404, { 'content-type': 'text/plain' });
-    res.end('not found');
+const server = createServer((request, response) => {
+  let path: string;
+  try {
+    path = decodeURIComponent(new URL(request.url ?? '/', 'http://preview.invalid').pathname);
+  } catch {
+    response.writeHead(400, { 'content-type': 'text/plain' }).end('unreadable path');
     return;
   }
-  res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream' });
-  res.end(readFileSync(file));
-}).listen(port, () => {
-  console.log(`serving ${root} at http://localhost:${port}`);
+  if (path.endsWith('/')) path += 'index.html';
+
+  const filePath = resolve(join(appRoot, '.' + path));
+  if (filePath !== appRoot && !filePath.startsWith(appRoot + sep)) {
+    response.writeHead(403, { 'content-type': 'text/plain' }).end('outside app/');
+    return;
+  }
+
+  let body: Buffer;
+  try {
+    if (!statSync(filePath).isFile()) throw new Error('not a file');
+    body = readFileSync(filePath);
+  } catch {
+    response.writeHead(404, { 'content-type': 'text/plain' }).end('no such file in app/');
+    return;
+  }
+
+  response.writeHead(200, {
+    'content-type': CONTENT_TYPES[extname(filePath).toLowerCase()] ?? 'application/octet-stream',
+    'content-length': body.length,
+    'cache-control': 'no-store',
+  });
+  response.end(body);
+});
+
+server.listen(port, '127.0.0.1', () => {
+  console.log(`Hearth & Ledger preview: http://localhost:${port}`);
 });

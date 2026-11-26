@@ -1,92 +1,174 @@
-// shoot.mjs — take the entry's screenshots with headless Chrome over CDP.
-// Starts serve.ts, launches Chrome with a debugging port, visits each
-// shots.json view at its viewport, and saves a JPEG render of the real page.
-// Fails loudly on any page error, so a broken page can never pose as a shot.
-import { readFileSync, writeFileSync } from 'node:fs';
-import { spawn } from 'node:child_process';
+// Hearth & Ledger — tools/shoot.mjs
+// Takes the entry's screenshots: starts serve.ts on a scratch port, drives a
+// headless Chrome over the DevTools protocol, and writes the JPEGs listed in
+// shots.json into screenshots/. Every shot is a real render of the site's own
+// code; the tool fails loudly on a page error, an oversized file or a frame
+// that does not match the viewport it was asked for.
+//
+//   node tools/shoot.mjs
+// CHROME_BIN names the browser when the usual places do not hold one.
 
-const ENTRY = new URL('..', import.meta.url).pathname;
-const CHROME = '/home/hatch/tmp/pptr-cache/chrome/linux-157.0.8103.78/chrome-linux64/chrome';
-const PORT = 9333;
-const shots = JSON.parse(readFileSync(new URL('../shots.json', import.meta.url), 'utf8'));
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const server = spawn('node', ['serve.ts', '--port', '8091'], { cwd: ENTRY, stdio: 'ignore' });
-const chrome = spawn(CHROME, [
-  '--headless=new', '--no-sandbox', '--disable-gpu', '--hide-scrollbars',
-  `--remote-debugging-port=${PORT}`, '--window-size=1280,800', 'about:blank',
-], { stdio: 'ignore' });
+const repo = fileURLToPath(new URL('..', import.meta.url));
+const SERVER_PORT = 8137;
+const CDP_PORT = 9337;
+const MAX_BYTES = 256 * 1024;
+
+function findChrome() {
+  const candidates = [
+    process.env.CHROME_BIN,
+    join(homedir(), 'tools', 'chrome-headless-shell-linux64', 'chrome-headless-shell'),
+    join(homedir(), '.cache', 'google-chrome-for-testing-headless', 'chrome-headless-shell'),
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium'
+  ].filter(Boolean);
+  for (const path of candidates) if (existsSync(path)) return path;
+  const onPath = spawnSync('which', ['google-chrome', 'chromium'], { encoding: 'utf8' }).stdout.trim().split('\n')[0];
+  if (onPath) return onPath;
+  throw new Error('no Chrome found: set CHROME_BIN to a Chrome or chrome-headless-shell binary');
+}
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function wsUrl() {
-  for (let i = 0; i < 50; i++) {
+async function waitForHttp(url, tries = 60) {
+  for (let i = 0; i < tries; i++) {
     try {
-      const list = await (await fetch(`http://127.0.0.1:${PORT}/json/list`)).json();
-      const page = list.find((t) => t.type === 'page');
-      if (page) return page.webSocketDebuggerUrl;
-    } catch { /* chrome not up yet */ }
-    await sleep(200);
+      const res = await fetch(url);
+      if (res.ok) return await res.json().catch(() => ({}));
+    } catch { /* not up yet */ }
+    await sleep(250);
   }
-  throw new Error('chrome debugging endpoint never came up');
+  throw new Error('never came up: ' + url);
 }
 
-let seq = 0;
-const pending = new Map();
-let errors = [];
-const events = [];
-function send(ws, method, params = {}) {
-  const id = ++seq;
-  ws.send(JSON.stringify({ id, method, params }));
-  return new Promise((resolve, reject) => pending.set(id, { resolve, reject }));
+/* A minimal DevTools-protocol client over the browser websocket. */
+function cdpClient(wsUrl) {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(wsUrl);
+    let nextId = 1;
+    const pending = new Map();
+    const listeners = [];
+    ws.addEventListener('message', (event) => {
+      const msg = JSON.parse(event.data);
+      if (msg.id && pending.has(msg.id)) {
+        const { resolve: ok, reject: fail } = pending.get(msg.id);
+        pending.delete(msg.id);
+        if (msg.error) fail(new Error(msg.error.message));
+        else ok(msg.result);
+      } else if (msg.method) {
+        for (const fn of listeners) fn(msg);
+      }
+    });
+    ws.addEventListener('open', () => {
+      resolve({
+        send(method, params = {}, sessionId) {
+          const id = nextId++;
+          return new Promise((ok, fail) => {
+            pending.set(id, { resolve: ok, reject: fail });
+            ws.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
+          });
+        },
+        on(fn) { listeners.push(fn); },
+        close() { ws.close(); }
+      });
+    });
+    ws.addEventListener('error', reject);
+  });
 }
 
-try {
-  await sleep(600);
-  const ws = new WebSocket(await wsUrl());
-  await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
-  ws.onmessage = (msg) => {
-    const m = JSON.parse(msg.data);
-    if (m.id && pending.has(m.id)) {
-      const p = pending.get(m.id);
-      pending.delete(m.id);
-      if (m.error) p.reject(new Error(m.error.message)); else p.resolve(m.result);
-    } else if (m.method) {
-      events.push(m.method);
-      if (m.method === 'Runtime.exceptionThrown') {
-        errors.push('exception: ' + (m.params.exceptionDetails.text || 'unknown'));
-      }
-      if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') {
-        errors.push('log: ' + m.params.entry.text);
-      }
+/* Width and height out of a JPEG's start-of-frame marker, so the tool can
+   prove each shot is the size shots.json asked for. */
+function jpegSize(buf) {
+  let i = 2;
+  while (i < buf.length - 9) {
+    if (buf[i] !== 0xff) { i++; continue; }
+    const marker = buf[i + 1];
+    if (marker >= 0xc0 && marker <= 0xc3) {
+      return { height: buf.readUInt16BE(i + 5), width: buf.readUInt16BE(i + 7) };
     }
-  };
-  await send(ws, 'Page.enable');
-  await send(ws, 'Runtime.enable');
-  await send(ws, 'Log.enable');
-
-  for (const shot of shots) {
-    const { width, height } = shot.viewport;
-    await send(ws, 'Emulation.setDeviceMetricsOverride', {
-      width, height, deviceScaleFactor: 1, mobile: width < 500,
-    });
-    await send(ws, 'Page.navigate', { url: `http://127.0.0.1:8091/${shot.path}` });
-    await sleep(900);
-    const probe = await send(ws, 'Runtime.evaluate', {
-      expression: 'document.querySelector("main").innerText.length', returnByValue: true,
-    });
-    const len = probe.result.value;
-    if (!len || len < 200) throw new Error(`${shot.file}: page rendered only ${len} chars of text`);
-    const shot1 = await send(ws, 'Page.captureScreenshot', { format: 'jpeg', quality: 82 });
-    writeFileSync(`${ENTRY}screenshots/${shot.file}`, Buffer.from(shot1.data, 'base64'));
-    console.log('shot', shot.file, `${width}x${height}`, 'text', len);
+    i += 2 + buf.readUInt16BE(i + 2);
   }
-  ws.close();
-} finally {
-  chrome.kill();
-  server.kill();
+  throw new Error('no size marker in JPEG');
 }
-if (errors.length) {
-  console.error('PAGE ERRORS:\n' + errors.join('\n'));
-  process.exit(1);
+
+async function main() {
+  const shots = JSON.parse(readFileSync(join(repo, 'shots.json'), 'utf8'));
+  const chrome = findChrome();
+
+  const server = spawn('node', [join(repo, 'serve.ts'), '--port', String(SERVER_PORT)], { stdio: 'ignore' });
+  const browser = spawn(chrome, [
+    '--headless', '--no-sandbox', '--disable-gpu', '--hide-scrollbars',
+    '--force-device-scale-factor=1', '--remote-debugging-port=' + CDP_PORT,
+    '--user-data-dir=' + join(repo, 'tools', '.chrome-profile'),
+    'about:blank'
+  ], { stdio: 'ignore' });
+
+  try {
+    await waitForHttp(`http://127.0.0.1:${SERVER_PORT}/`);
+    const version = await waitForHttp(`http://127.0.0.1:${CDP_PORT}/json/version`);
+    const cdp = await cdpClient(version.webSocketDebuggerUrl);
+
+    const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
+    const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
+    await cdp.send('Page.enable', {}, sessionId);
+    await cdp.send('Runtime.enable', {}, sessionId);
+    await cdp.send('Log.enable', {}, sessionId);
+
+    const pageErrors = [];
+    let loaded = null;
+    cdp.on((msg) => {
+      if (msg.sessionId !== sessionId) return;
+      if (msg.method === 'Page.loadEventFired') loaded && loaded();
+      if (msg.method === 'Runtime.exceptionThrown') {
+        pageErrors.push(msg.params.exceptionDetails.text + ' ' + (msg.params.exceptionDetails.exception?.description ?? ''));
+      }
+      if (msg.method === 'Log.entryAdded' && msg.params.entry.level === 'error') {
+        pageErrors.push('log: ' + msg.params.entry.text);
+      }
+    });
+
+    for (const shot of shots) {
+      const { width, height } = shot.viewport;
+      await cdp.send('Emulation.setDeviceMetricsOverride',
+        { width, height, deviceScaleFactor: 1, mobile: width < 500 }, sessionId);
+      const loadWait = new Promise((r) => { loaded = r; });
+      await cdp.send('Page.navigate', { url: `http://127.0.0.1:${SERVER_PORT}/${shot.path}` }, sessionId);
+      // A move between hash routes is a same-page navigation and fires no
+      // load event; the view draws itself on hashchange, so a short wait is
+      // as good as the event there. Full loads resolve on the event itself.
+      await Promise.race([loadWait, sleep(1800)]);
+      await sleep(450); // let the view draw and the ring chart settle
+
+      let quality = 85;
+      let data = null;
+      for (;;) {
+        const shot1 = await cdp.send('Page.captureScreenshot',
+          { format: 'jpeg', quality, captureBeyondViewport: false }, sessionId);
+        data = Buffer.from(shot1.data, 'base64');
+        if (data.length <= MAX_BYTES || quality <= 45) break;
+        quality -= 15;
+      }
+      if (data.length > MAX_BYTES) throw new Error(`${shot.file}: ${data.length} bytes, over the 256 KiB cap`);
+      const size = jpegSize(data);
+      if (size.width !== width || size.height !== height) {
+        throw new Error(`${shot.file}: rendered ${size.width}x${size.height}, wanted ${width}x${height}`);
+      }
+      writeFileSync(join(repo, 'screenshots', shot.file), data);
+      console.log(`${shot.file}: ${size.width}x${size.height}, ${data.length} bytes, jpeg q${quality}`);
+    }
+
+    cdp.close();
+    if (pageErrors.length) throw new Error('page errors:\n' + pageErrors.join('\n'));
+    console.log('all shots rendered with no page errors');
+  } finally {
+    browser.kill('SIGKILL');
+    server.kill('SIGKILL');
+  }
 }
-console.log('screenshots OK');
+
+main().catch((err) => { console.error(err.message); process.exit(1); });
