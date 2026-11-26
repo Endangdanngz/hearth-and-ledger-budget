@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hearth &amp; Ledger — Household Budget Planner</title>
+<meta name="description" content="A working household budget planner: set your income, tune every category, check the 50/30/20 balance, plan savings goals and see every recurring bill in one place.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="site-head">
+  <a class="brand" href="#/">
+    <span class="brand-mark" aria-hidden="true">H&amp;L</span>
+    <span class="brand-text">Hearth &amp; Ledger<small>household budget planner</small></span>
+  </a>
+  <nav class="site-nav" aria-label="Main">
+    <a href="#/" data-nav="planner">Planner</a>
+    <a href="#/categories" data-nav="categories">Categories</a>
+    <a href="#/goals" data-nav="goals">Goals</a>
+    <a href="#/bills" data-nav="bills">Bills</a>
+    <a href="#/guide" data-nav="guide">Guide</a>
+  </nav>
+</header>
+<main id="app" class="page"></main>
+<footer class="site-foot">
+  <p>Hearth &amp; Ledger is a planning tool, not financial advice. The sample household loaded on the
+  Planner page is an example — change every figure to your own and the whole site follows.
+  Everything runs in your browser from this page's own files; nothing is sent anywhere.</p>
+</footer>
+<script type="module" src="main.js"></script>
+</body>
+</html>
